@@ -1,5 +1,6 @@
-# ДЗ 9
+# ДЗ 10
 
-Бэкенд личного кабинета из ДЗ 8. Express + TypeScript, PostgreSQL.
+Система управления пользователями по ЛР 8–10. React, Express и PostgreSQL.
 
-Фронт и сервер находятся в `dz8`. Запуск и проверка — в [README проекта](dz8/README.md).
+Запуск через Docker и реквизиты Adminer — в [README проекта](dz8/README.md).
+Исходники находятся в [frontend](dz8/frontend) и [backend](dz8/backend).

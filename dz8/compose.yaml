@@ -1,25 +1,45 @@
 services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgres://dz8:dz8@db:5432/dz8
+      API_URL: http://frontend
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
   db:
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: dz8
       POSTGRES_USER: dz8
       POSTGRES_PASSWORD: dz8
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - data:/var/lib/postgresql/data
-      - ./server/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dz8 -d dz8"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dz8 -d dz8"]
       interval: 2s
       retries: 20
-  app:
-    build: .
-    ports:
-      - "127.0.0.1:3000:3000"
+
+  adminer:
+    image: adminer:6.3.1
     environment:
-      DATABASE_URL: postgres://dz8:dz8@db:5432/dz8
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:8080:8080"
     depends_on:
       db:
         condition: service_healthy

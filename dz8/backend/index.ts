@@ -1,7 +1,8 @@
 import express from 'express';
 import type { Request, Response, ErrorRequestHandler } from 'express';
 import pg from 'pg';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 const db = new pg.Pool({ connectionString: process.env.DATABASE_URL || 'postgres://dz8:dz8@localhost:5432/dz8' });
 const app = express();
@@ -26,8 +27,14 @@ class HttpError extends Error {
 
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const digits = (value: string) => value.replace(/\D/g, '');
-const token = (req: Request) => req.headers.cookie?.split(';').map(item => item.trim())
-  .find(item => item.startsWith('dz8_session='))?.split('=')[1] || '';
+const hashToken = (value: string) => createHash('sha256').update(value).digest('hex');
+const makeToken = () => randomBytes(32).toString('hex');
+const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, path: '/api' };
+
+function refreshHash(req: Request) {
+  const token = req.headers.cookie?.match(/(?:^|;\s*)refresh_token=([a-f0-9]{64})(?:;|$)/)?.[1] || '';
+  return hashToken(token);
+}
 
 function publicUser(user: Account) {
   return { id: user.id, name: user.name, email: user.email, phone: '+' + user.phone,
@@ -58,23 +65,34 @@ function matches(password: unknown, hash: string) {
   return timingSafeEqual(Buffer.from(expected, 'hex'), scryptSync(password, salt, 64));
 }
 
+function sendSession(res: Response, user: Account, access: string, refresh: string, expires: Date) {
+  res.cookie('refresh_token', refresh, { ...cookieOptions, expires });
+  res.json({ user: publicUser(user), accessToken: access });
+}
+
 async function startSession(req: Request, res: Response, user: Account) {
-  const value = randomBytes(32).toString('hex');
-  await db.query('delete from sessions where token = $1 or expires_at < now()', [token(req)]);
+  const access = makeToken();
+  const refresh = makeToken();
+  await db.query('delete from token_sessions where refresh_hash = $1 or refresh_until <= now()', [refreshHash(req)]);
   const result = await db.query(`
-    insert into sessions (token, user_id, version)
-    select $1, id, version from users where id = $2 and version = $3
-  `, [value, user.id, user.version]);
+    insert into token_sessions (access_hash, refresh_hash, user_id, version)
+    select $1, $2, id, version from users where id = $3 and version = $4
+    returning refresh_until
+  `, [hashToken(access), hashToken(refresh), user.id, user.version]);
   if (!result.rowCount) throw new HttpError('Войдите снова', 401);
-  res.cookie('dz8_session', value, { httpOnly: true, sameSite: 'lax', maxAge: 604800000 });
-  res.json(publicUser(user));
+  sendSession(res, user, access, refresh, result.rows[0].refresh_until);
 }
 
 app.use(express.json({ limit: '16kb' }));
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
 app.post('/api/register', async (req, res) => {
   const { name, email, phone } = profile(req.body || {});
-  const hash = passwordHash(req.body.password);
+  const hash = passwordHash(req.body?.password);
   const { rows } = await db.query<Account>(`
     insert into users (name, email, phone, password_hash)
     values ($1, $2, $3, $4) returning *
@@ -85,22 +103,43 @@ app.post('/api/register', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   const login = text(req.body?.login).toLowerCase();
-  const { rows } = await db.query<Account>('select * from users where email = $1 or phone = $2', [login, digits(login)]);
+  const phone = /^[+()\d\s-]+$/.test(login) ? digits(login) : '';
+  const { rows } = await db.query<Account>('select * from users where email = $1 or phone = $2', [login, phone]);
   if (!rows[0] || !matches(req.body?.password, rows[0].password_hash)) throw new HttpError('Неверный логин или пароль', 401);
   await startSession(req, res, rows[0]);
 });
 
+app.post('/api/refresh', async (req, res) => {
+  if (!req.is('application/json')) throw new HttpError('Ожидается JSON');
+  const access = makeToken();
+  const refresh = makeToken();
+  const { rows } = await db.query<Account & { refresh_until: Date }>(`
+    update token_sessions s
+    set access_hash = $1, refresh_hash = $2, access_until = now() + interval '15 minutes'
+    from users u
+    where s.refresh_hash = $3 and s.refresh_until > now()
+      and s.user_id = u.id and s.version = u.version
+    returning u.*, s.refresh_until
+  `, [hashToken(access), hashToken(refresh), refreshHash(req)]);
+  if (!rows[0]) throw new HttpError('Требуется вход', 401);
+  sendSession(res, rows[0], access, refresh, rows[0].refresh_until);
+});
+
 app.post('/api/logout', async (req, res) => {
-  await db.query('delete from sessions where token = $1', [token(req)]);
-  res.clearCookie('dz8_session');
+  if (!req.is('application/json')) throw new HttpError('Ожидается JSON');
+  await db.query('delete from token_sessions where refresh_hash = $1', [refreshHash(req)]);
+  res.clearCookie('refresh_token', cookieOptions);
   res.json(null);
 });
 
 app.use('/api', async (req, res, next) => {
+  const access = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if (!access) throw new HttpError('Требуется вход', 401);
   const { rows } = await db.query<Account>(`
-    select u.* from users u join sessions s on s.user_id = u.id
-    where s.token = $1 and s.expires_at > now() and s.version = u.version
-  `, [token(req)]);
+    select u.* from users u join token_sessions s on s.user_id = u.id
+    where s.access_hash = $1 and s.access_until > now()
+      and s.refresh_until > now() and s.version = u.version
+  `, [hashToken(access)]);
   if (!rows[0]) throw new HttpError('Требуется вход', 401);
   res.locals.user = rows[0];
   next();
@@ -145,7 +184,6 @@ app.patch('/api/password', async (req, res) => {
 });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Маршрут не найден' }));
-app.use(express.static('dist'));
 
 const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
   const status = error instanceof HttpError ? error.status : error.code === '23505' ? 409 :
@@ -157,5 +195,5 @@ const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
 };
 app.use(handleError);
 
-await db.query('select 1');
-app.listen(Number(process.env.PORT || 3000), () => console.log('http://localhost:3000'));
+await db.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
+app.listen(Number(process.env.PORT || 3000), () => console.log('API запущен'));

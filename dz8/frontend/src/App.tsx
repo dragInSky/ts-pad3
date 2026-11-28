@@ -1,14 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-
-type User = {
-  id: string;
-  name: string;
-  email: string;
-  phone: string;
-  emailVerified: boolean;
-  phoneVerified: boolean;
-};
+import { ApiError, refresh, request } from './api';
+import type { User } from './api';
 
 type Channel = 'email' | 'phone';
 
@@ -20,6 +13,7 @@ function readForm(event: FormEvent<HTMLFormElement>) {
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [registration, setRegistration] = useState(false);
   const [tab, setTab] = useState('general');
   const [channel, setChannel] = useState<Channel | null>(null);
@@ -29,7 +23,7 @@ export default function App() {
   const method = channel || 'email';
 
   useEffect(() => {
-    request('me').finally(() => setLoading(false));
+    refresh().then(setUser).catch(error => showError(error, true)).finally(() => setLoading(false));
   }, []);
 
   function clearMessages() {
@@ -44,24 +38,26 @@ export default function App() {
     clearMessages();
   }
 
-  async function request(path: string, data?: Record<string, string>, method = data ? 'POST' : 'GET') {
+  function showError(error: unknown, expired = false) {
+    if (error instanceof ApiError && error.status === 401) {
+      setUser(null);
+      if (expired) return;
+    }
+    setError(error instanceof ApiError ? error.message : 'Сервер недоступен');
+  }
+
+  async function submit(path: string, data: Record<string, string>, method = 'POST') {
+    if (busy) return false;
     clearMessages();
+    setBusy(true);
     try {
-      const response = await fetch('/api/' + path, {
-        method, headers: data ? { 'Content-Type': 'application/json' } : undefined,
-        body: data ? JSON.stringify(data) : undefined
-      });
-      const result = await response.json();
-      if (response.status === 401) {
-        setUser(null);
-        if (path === 'me') return false;
-      }
-      if (!response.ok) throw new Error(result.error);
-      setUser(result);
+      setUser(await request(path, data, method));
       return true;
     } catch (error) {
-      setError(error instanceof TypeError ? 'Сервер недоступен' : (error as Error).message);
+      showError(error);
       return false;
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -69,17 +65,17 @@ export default function App() {
     const data = readForm(event);
     clearMessages();
     if (data.password !== data.repeat) return setError('Пароли не совпадают');
-    if (await request('register', data)) resetView();
+    if (await submit('register', data)) resetView();
   }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     const data = readForm(event);
-    if (await request('login', data)) resetView();
+    if (await submit('login', data)) resetView();
   }
 
   async function confirm(event: FormEvent<HTMLFormElement>) {
     const data = readForm(event);
-    if (await request('confirm', { ...data, channel: method })) {
+    if (await submit('confirm', { ...data, channel: method })) {
       setChannel(null);
       setNotice('Контакт подтверждён');
     }
@@ -87,7 +83,7 @@ export default function App() {
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     const data = readForm(event);
-    if (await request('profile', data, 'PATCH')) setNotice('Данные сохранены');
+    if (await submit('profile', data, 'PATCH')) setNotice('Данные сохранены');
   }
 
   async function savePassword(event: FormEvent<HTMLFormElement>) {
@@ -95,7 +91,7 @@ export default function App() {
     const data = readForm(event);
     clearMessages();
     if (data.password !== data.repeat) return setError('Пароли не совпадают');
-    if (await request('password', data, 'PATCH')) {
+    if (await submit('password', data, 'PATCH')) {
       form.reset();
       setNotice('Пароль изменён');
     }
@@ -107,7 +103,7 @@ export default function App() {
     <main className={verified && !channel ? 'dashboard' : ''}>
       <header>
         <h1>Личный кабинет</h1>
-        {user && <button className="link" onClick={async () => { if (await request('logout', {})) resetView(); }}>Выйти</button>}
+        {user && <button className="link" disabled={busy} onClick={async () => { if (await submit('logout', {})) resetView(); }}>Выйти</button>}
       </header>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="success" role="status">{notice}</p>}
@@ -122,7 +118,7 @@ export default function App() {
           </> : <label>Почта или телефон<input name="login" autoComplete="username" required /></label>}
           <label>Пароль<input name="password" type="password" minLength={6} autoComplete={registration ? 'new-password' : 'current-password'} required /></label>
           {registration && <label>Повторите пароль<input name="repeat" type="password" minLength={6} autoComplete="new-password" required /></label>}
-          <button>{registration ? 'Зарегистрироваться' : 'Войти'}</button>
+          <button disabled={busy}>{registration ? 'Зарегистрироваться' : 'Войти'}</button>
         </form>
         <p className="hint">{registration ? 'Есть аккаунт?' : 'Нет аккаунта?'}{' '}
           <button className="link" onClick={() => { setRegistration(!registration); clearMessages(); }}>
@@ -142,7 +138,7 @@ export default function App() {
           </label>
           <p className="hint">Контакт: {method === 'email' ? user.email : user.phone}</p>
           <label>Код<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" required /></label>
-          <button>Подтвердить</button>
+          <button disabled={busy}>Подтвердить</button>
           {verified && <button type="button" className="link" onClick={() => { setChannel(null); clearMessages(); }}>Назад</button>}
         </form>
       </>}
@@ -159,7 +155,7 @@ export default function App() {
             <label>Имя<input name="name" defaultValue={user.name} autoComplete="name" required /></label>
             <label>Почта<input name="email" type="email" defaultValue={user.email} autoComplete="email" required /></label>
             <label>Телефон<input name="phone" type="tel" defaultValue={user.phone} autoComplete="tel" required /></label>
-            <button>Сохранить</button>
+            <button disabled={busy}>Сохранить</button>
           </form>
         </> : <>
           <h2>Безопасность</h2>
@@ -172,7 +168,7 @@ export default function App() {
             <label>Текущий пароль<input name="current" type="password" autoComplete="current-password" required /></label>
             <label>Новый пароль<input name="password" type="password" minLength={6} autoComplete="new-password" required /></label>
             <label>Повторите пароль<input name="repeat" type="password" minLength={6} autoComplete="new-password" required /></label>
-            <button>Изменить пароль</button>
+            <button disabled={busy}>Изменить пароль</button>
           </form>
         </>}
       </>}
