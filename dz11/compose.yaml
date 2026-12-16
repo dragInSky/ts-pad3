@@ -1,0 +1,27 @@
+services:
+  ollama:
+    build:
+      target: ollama
+    volumes:
+      - models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      start_period: 5s
+      start_interval: 2s
+      timeout: 5s
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:3011:3000"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - ./docs:/app/docs:ro
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  models:

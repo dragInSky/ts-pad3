@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Справка велопроката «Круг»</title>
+<style>
+  body { margin: 8vh 16px; background: #f5f6f9; color: #20283a; font: 16px/1.5 system-ui, sans-serif }
+  main { max-width: 640px; margin: auto; padding: clamp(18px, 4vw, 36px); border: 1px solid #dfe3eb; border-radius: 16px; background: white }
+  h1 { margin: 0 0 24px; font-size: clamp(21px, 4vw, 26px); letter-spacing: -.5px }
+  form, nav { display: flex; gap: 10px }
+  input, button { border-radius: 8px; padding: 11px 16px; font: inherit }
+  input { flex: 1; min-width: 0; border: 1px solid #bdc6d6; color: inherit }
+  button { border: none; background: #255be0; color: white; cursor: pointer }
+  button:hover { filter: brightness(.92) }
+  button:disabled { opacity: .6; cursor: wait }
+  nav { flex-wrap: wrap; margin-top: 14px }
+  nav button { padding: 5px 10px; background: #eef3ff; color: #204cb6; font-size: 14px }
+  #answer:not(:empty) { border-top: 1px solid #dfe3eb; padding-top: 22px; margin-top: 26px; font-size: 18px }
+  details { margin-top: 16px; padding-left: 14px; border-left: 3px solid #c6d6ff; font-size: 14px; color: #515c70; overflow-wrap: anywhere }
+  summary { cursor: pointer; color: #204cb6; font-weight: 600; margin-bottom: 5px }
+  @media (max-width: 480px) { form { flex-direction: column } }
+</style>
+<main>
+  <h1>Справка велопроката «Круг»</h1>
+  <form>
+    <input required maxlength="500" aria-label="Вопрос" placeholder="Например, где вернуть велосипед?">
+    <button>Спросить</button>
+  </form>
+  <nav>
+    <button>Сколько стоит детский велосипед?</button>
+    <button>Какой залог?</button>
+    <button>Шлем входит в цену?</button>
+  </nav>
+  <div id="answer" role="status"></div>
+  <div id="sources"></div>
+</main>
+<script>
+  const form = document.querySelector('form');
+  const input = document.querySelector('input');
+  const answer = document.querySelector('#answer');
+  const sources = document.querySelector('#sources');
+
+  for (const button of document.querySelectorAll('nav button')) {
+    button.onclick = () => {
+      input.value = button.textContent;
+      form.requestSubmit();
+    };
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    sources.replaceChildren();
+    answer.textContent = 'Ищу ответ…';
+    document.querySelectorAll('button, input').forEach(el => el.disabled = true);
+    try {
+      const response = await fetch('/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: input.value })
+      });
+      const data = await response.json();
+      answer.textContent = data.answer;
+      for (const source of data.sources || []) {
+        const details = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = source.file;
+        details.open = true;
+        details.append(title, source.text);
+        sources.append(details);
+      }
+    } catch {
+      answer.textContent = 'Не удалось получить ответ. Попробуйте ещё раз.';
+    } finally {
+      document.querySelectorAll('button, input').forEach(el => el.disabled = false);
+    }
+  };
+</script>
+</html>

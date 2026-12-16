@@ -1,5 +1,3 @@
-# Личный кабинет
+# RAG на TypeScript и LangChain
 
-ЛР 8–10. [Фронт](dz8/frontend) на React, [бэк](dz8/backend) на Express, данные в PostgreSQL.
-
-[Как запустить и проверить](dz8/README.md)
+[Проект и запуск](dz11). Для примера взял справку вымышленного велопроката.
